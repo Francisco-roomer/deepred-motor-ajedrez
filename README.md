@@ -18,6 +18,7 @@ El núcleo de decisión (`engine/search.py` y `engine/evaluation.py`) opera sin 
 
 1. **Minimax con Poda Alfa-Beta (*Alpha-Beta Pruning*):**  
    Explora el árbol de juego descartando ramas matemáticamente subóptimas cuando $\beta \le \alpha$, reduciendo drásticamente el factor de ramificación efectivo.
+   
 2. **Profundización Iterativa (*Iterative Deepening*):**  
    Ejecuta búsquedas progresivas desde profundidad $d = 1$ hasta $d_{\max}$ bajo un presupuesto estricto de tiempo (`tiempo_maximo`), garantizando siempre una jugada válida incluso si se agota el reloj.
 3. **Búsqueda de Quietud (*Quiescence Search*):**  
@@ -37,6 +38,7 @@ El proyecto separa estrictamente la lógica del motor de las capas de presentaci
 
 * **Interfaz Web (`app.py` — Gradio + SVG):**  
   Diseñada para despliegue en la nube con aislamiento de estado por sesión (`board.copy()`), renderizado vectorial del tablero, selector de tiempo de cómputo, barra de ventaja posicional y telemetría de búsqueda.
+
 * **Interfaz de Escritorio (`main.py` — Pygame):**  
   Incluye modo de visualización del árbol en vivo (`visualizar_en_vivo=True`), permitiendo observar sobre el tablero las variantes candidatas que el motor explora en tiempo real mientras calcula su turno.
 
