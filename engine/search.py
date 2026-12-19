@@ -3,7 +3,8 @@ import chess
 import chess.polyglot
 from engine.evaluation import evaluar_tablero, VALORES_PIEZAS
 
-# Constantes para la Tabla de Transposición
+# Constantes para la búsqueda y la Tabla de Transposición
+INF = 100_000
 EXACTO = 0
 COTA_INFERIOR = 1  # Beta cutoff (fail-high)
 COTA_SUPERIOR = 2  # Alpha cutoff (fail-low)
@@ -13,6 +14,8 @@ MAX_TT_ENTRIES = 250_000
 tabla_transposicion = {}
 aciertos_tt = 0
 nodos_evaluados = 0
+ultima_evaluacion = 0
+profundidad_alcanzada = 0
 
 # Heurística Killer Moves: 2 jugadas tranquilas por ply
 MAX_PLY = 64
@@ -143,7 +146,7 @@ def minimax_tt(
     """
     Minimax Alfa-Beta con:
     - Tabla de Transposición (Zobrist Hashing)
-    - Null-Move Pruning
+    - Null-Move Pruning (protegido contra ventanas infinitas y finales de peones)
     - Late Move Reductions (LMR)
     - Killer Moves Heuristic
     - Quiescence Search
@@ -192,12 +195,14 @@ def minimax_tt(
 
     nodos_evaluados += 1
 
-    # 2. Null-Move Pruning (si no estamos en jaque ni en final de peones)
+    # 2. Null-Move Pruning (si no estamos en jaque, ni en final de peones, ni en ventana infinita)
     if (
         permitir_null
         and not en_jaque
         and profundidad >= 3
         and not _es_final_de_peones(board)
+        and abs(beta) < 50_000
+        and abs(alfa) < 50_000
     ):
         R = 2
         board.push(chess.Move.null())
@@ -237,7 +242,7 @@ def minimax_tt(
     mejor_jugada_local = None
 
     if es_maximizador:
-        mejor_valor = -float("inf")
+        mejor_valor = -INF
         for idx, jugada in enumerate(jugadas):
             es_captura = board.is_capture(jugada)
             es_promo = jugada.promotion is not None
@@ -297,7 +302,7 @@ def minimax_tt(
                     _registrar_killer(jugada, ply)
                 break
     else:
-        mejor_valor = float("inf")
+        mejor_valor = INF
         for idx, jugada in enumerate(jugadas):
             es_captura = board.is_capture(jugada)
             es_promo = jugada.promotion is not None
@@ -381,9 +386,11 @@ def buscar_con_tiempo(board, tiempo_maximo=3.0, profundidad_max=10, callback_vis
     Iterative Deepening con Tabla de Transposición persistente,
     Null-Move Pruning, LMR y Killer Moves.
     """
-    global nodos_evaluados, aciertos_tt, tabla_transposicion, killer_moves
+    global nodos_evaluados, aciertos_tt, tabla_transposicion, killer_moves, ultima_evaluacion, profundidad_alcanzada
     nodos_evaluados = 0
     aciertos_tt = 0
+    ultima_evaluacion = 0
+    profundidad_alcanzada = 0
     killer_moves = [[None, None] for _ in range(MAX_PLY)]
 
     if len(tabla_transposicion) > MAX_TT_ENTRIES:
@@ -405,9 +412,9 @@ def buscar_con_tiempo(board, tiempo_maximo=3.0, profundidad_max=10, callback_vis
             break
 
         mejor_jugada_actual = None
-        mejor_valor_actual = -float("inf") if es_blancas else float("inf")
-        alfa = -float("inf")
-        beta = float("inf")
+        mejor_valor_actual = -INF if es_blancas else INF
+        alfa = -INF
+        beta = INF
 
         jugadas = obtener_jugadas_ordenadas(board, pv_move=mejor_jugada_global, ply=0)
 
@@ -445,6 +452,8 @@ def buscar_con_tiempo(board, tiempo_maximo=3.0, profundidad_max=10, callback_vis
 
             if mejor_jugada_actual is not None:
                 mejor_jugada_global = mejor_jugada_actual
+                ultima_evaluacion = mejor_valor_actual
+                profundidad_alcanzada = prof
 
         except TimeoutError:
             break
@@ -460,6 +469,8 @@ class DeepRedSearch:
         self.profundidad_max = profundidad_max
         self.nodos_evaluados = 0
         self.aciertos_tt = 0
+        self.ultima_evaluacion = 0
+        self.profundidad_alcanzada = 0
 
     def buscar_con_tiempo(self, board, tiempo_maximo=None, profundidad_max=None, callback_visual=None):
         tiempo = tiempo_maximo if tiempo_maximo is not None else self.tiempo_maximo
@@ -472,11 +483,22 @@ class DeepRedSearch:
         )
         self.nodos_evaluados = nodos_evaluados
         self.aciertos_tt = aciertos_tt
+        self.ultima_evaluacion = ultima_evaluacion
+        self.profundidad_alcanzada = profundidad_alcanzada
         return jugada
 
-    def buscar_mejor_jugada(self, board, profundidad=None, tiempo_maximo=None):
+    def buscar_mejor_jugada(
+        self,
+        board,
+        profundidad=None,
+        tiempo_maximo=None,
+        visualizar_en_vivo=False,
+        callback_visual=None,
+        **kwargs,
+    ):
         return self.buscar_con_tiempo(
             board,
             tiempo_maximo=tiempo_maximo,
             profundidad_max=profundidad,
+            callback_visual=callback_visual,
         )
