@@ -1,3 +1,4 @@
+import os
 import time
 import chess
 import chess.polyglot
@@ -9,6 +10,13 @@ EXACTO = 0
 COTA_INFERIOR = 1  # Beta cutoff (fail-high)
 COTA_SUPERIOR = 2  # Alpha cutoff (fail-low)
 
+# Rutas candidatas para el libro de aperturas Polyglot (.bin)
+RUTAS_LIBRO = [
+    os.path.join("book", "book.bin"),
+    os.path.join("engine", "book.bin"),
+    "book.bin",
+]
+
 # Memoria persistente entre jugadas (limitada para proteger RAM en nube)
 MAX_TT_ENTRIES = 250_000
 tabla_transposicion = {}
@@ -16,10 +24,33 @@ aciertos_tt = 0
 nodos_evaluados = 0
 ultima_evaluacion = 0
 profundidad_alcanzada = 0
+en_libro = False
 
 # Heurística Killer Moves: 2 jugadas tranquilas por ply
 MAX_PLY = 64
 killer_moves = [[None, None] for _ in range(MAX_PLY)]
+
+
+def _encontrar_libro(ruta_personalizada=None):
+    if ruta_personalizada and os.path.isfile(ruta_personalizada):
+        return ruta_personalizada
+    for ruta in RUTAS_LIBRO:
+        if os.path.isfile(ruta):
+            return ruta
+    return None
+
+
+def consultar_libro_aperturas(board, ruta_libro=None):
+    """Consulta un libro Polyglot (.bin) y devuelve una jugada teórica ponderada o None."""
+    ruta = _encontrar_libro(ruta_libro)
+    if not ruta:
+        return None
+    try:
+        with chess.polyglot.open_reader(ruta) as reader:
+            entrada = reader.weighted_choice(board)
+            return entrada.move
+    except (IndexError, ValueError, OSError):
+        return None
 
 
 def puntuar_jugada(board, jugada, pv_move=None, tt_move=None, ply=0):
@@ -186,7 +217,6 @@ def minimax_tt(
         return evaluar_tablero(board)
 
     en_jaque = board.is_check()
-    # Extensión de jaque: no detenerse justo cuando hay un jaque
     if en_jaque and profundidad == 0 and ply < MAX_PLY - 1:
         profundidad += 1
 
@@ -195,7 +225,7 @@ def minimax_tt(
 
     nodos_evaluados += 1
 
-    # 2. Null-Move Pruning (si no estamos en jaque, ni en final de peones, ni en ventana infinita)
+    # 2. Null-Move Pruning
     if (
         permitir_null
         and not en_jaque
@@ -381,17 +411,42 @@ def minimax_tt(
     return mejor_valor
 
 
-def buscar_con_tiempo(board, tiempo_maximo=3.0, profundidad_max=10, callback_visual=None):
+def buscar_con_tiempo(
+    board,
+    tiempo_maximo=3.0,
+    profundidad_max=10,
+    callback_visual=None,
+    usar_libro=True,
+    ruta_libro=None,
+):
     """
-    Iterative Deepening con Tabla de Transposición persistente,
-    Null-Move Pruning, LMR y Killer Moves.
+    Iterative Deepening con:
+    - Libro de aperturas Polyglot (.bin) opcional
+    - Tabla de Transposición persistente
+    - Null-Move Pruning, LMR y Killer Moves
     """
-    global nodos_evaluados, aciertos_tt, tabla_transposicion, killer_moves, ultima_evaluacion, profundidad_alcanzada
+    global nodos_evaluados, aciertos_tt, tabla_transposicion, killer_moves
+    global ultima_evaluacion, profundidad_alcanzada, en_libro
+
     nodos_evaluados = 0
     aciertos_tt = 0
     ultima_evaluacion = 0
     profundidad_alcanzada = 0
+    en_libro = False
     killer_moves = [[None, None] for _ in range(MAX_PLY)]
+
+    jugadas_base = list(board.legal_moves)
+    if not jugadas_base:
+        return None
+    if len(jugadas_base) == 1:
+        return jugadas_base[0]
+
+    # 0. Consultar libro de aperturas antes de buscar
+    if usar_libro:
+        jugada_libro = consultar_libro_aperturas(board, ruta_libro=ruta_libro)
+        if jugada_libro is not None and jugada_libro in jugadas_base:
+            en_libro = True
+            return jugada_libro
 
     if len(tabla_transposicion) > MAX_TT_ENTRIES:
         tabla_transposicion.clear()
@@ -400,12 +455,6 @@ def buscar_con_tiempo(board, tiempo_maximo=3.0, profundidad_max=10, callback_vis
     tiempo_limite = inicio + tiempo_maximo
     es_blancas = board.turn == chess.WHITE
     mejor_jugada_global = None
-
-    jugadas_base = list(board.legal_moves)
-    if not jugadas_base:
-        return None
-    if len(jugadas_base) == 1:
-        return jugadas_base[0]
 
     for prof in range(1, profundidad_max + 1):
         if (time.time() - inicio) > tiempo_maximo * 0.70 and mejor_jugada_global is not None:
@@ -464,13 +513,16 @@ def buscar_con_tiempo(board, tiempo_maximo=3.0, profundidad_max=10, callback_vis
 class DeepRedSearch:
     """Wrapper de compatibilidad con la interfaz original (v1) usando el motor v2."""
 
-    def __init__(self, tiempo_maximo=3.0, profundidad_max=10):
+    def __init__(self, tiempo_maximo=3.0, profundidad_max=10, usar_libro=True, ruta_libro=None):
         self.tiempo_maximo = tiempo_maximo
         self.profundidad_max = profundidad_max
+        self.usar_libro = usar_libro
+        self.ruta_libro = ruta_libro
         self.nodos_evaluados = 0
         self.aciertos_tt = 0
         self.ultima_evaluacion = 0
         self.profundidad_alcanzada = 0
+        self.en_libro = False
 
     def buscar_con_tiempo(self, board, tiempo_maximo=None, profundidad_max=None, callback_visual=None):
         tiempo = tiempo_maximo if tiempo_maximo is not None else self.tiempo_maximo
@@ -480,11 +532,14 @@ class DeepRedSearch:
             tiempo_maximo=tiempo,
             profundidad_max=prof,
             callback_visual=callback_visual,
+            usar_libro=self.usar_libro,
+            ruta_libro=self.ruta_libro,
         )
         self.nodos_evaluados = nodos_evaluados
         self.aciertos_tt = aciertos_tt
         self.ultima_evaluacion = ultima_evaluacion
         self.profundidad_alcanzada = profundidad_alcanzada
+        self.en_libro = en_libro
         return jugada
 
     def buscar_mejor_jugada(
